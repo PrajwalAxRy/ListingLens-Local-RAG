@@ -23,10 +23,10 @@
 ## 1. Executive Summary
 
 ### 1.1 Project Purpose
-A local, AI-powered system to analyze Indian IPO Red Herring Prospectus (RHP) documents and generate comprehensive investment analysis reports in markdown/PDF format. The system uses a multi-agent architecture with state-of-the-art LLMs to extract insights, identify risks, and provide detailed financial analysis.
+A cloud-native, AI-powered system on Azure to analyze Indian IPO Red Herring Prospectus (RHP) documents and generate comprehensive investment analysis reports in markdown/PDF format. The system uses a multi-agent architecture with state-of-the-art LLMs to extract insights, identify risks, and provide detailed financial analysis.
 
 ### 1.2 Key Objectives
-- Process 300-500 page RHP documents locally
+- Process 300-500 page RHP documents reliably and quickly via Azure-managed services
 - Generate detailed analyst-grade reports
 - Extract and analyze financial data automatically
 - Identify red flags and governance issues
@@ -34,8 +34,8 @@ A local, AI-powered system to analyze Indian IPO Red Herring Prospectus (RHP) do
 - Output publication-ready markdown/PDF reports
 
 ### 1.3 Core Constraints
-- **Environment**: Local system (personal machine)
-- **Concurrency**: Single RHP processing at a time
+- **Environment**: Azure-native (cloud-first), with local CLI as a thin client
+- **Concurrency**: One RHP at a time (by design), scalable if needed later
 - **Budget**: Unlimited API budget for Hugging Face models
 - **User**: Single analyst (personal project)
 - **Data Sources**: Self-contained (no external financial APIs)
@@ -63,24 +63,21 @@ A local, AI-powered system to analyze Indian IPO Red Herring Prospectus (RHP) do
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                     INGESTION TIER                               │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────────┐│
-│  │  PDF Parser      │  │ Table Extractor  │  │ Section Mapper││
-│  │ (PyMuPDF/pdfpl.) │  │  (unstructured)  │  │  (Layout-Aware)││
-│  └──────────────────┘  └──────────────────┘  └───────────────┘│
-│  ┌──────────────────┐  ┌──────────────────┐                    │
-│  │ Entity Extractor │  │ Financial Parser │                    │
-│  │    (NER Model)   │  │  (Custom Rules)  │                    │
-│  └──────────────────┘  └──────────────────┘                    │
+│                     CLOUD INGESTION TIER                         │
+│  ┌──────────────────┐  ┌──────────────────────────────────────┐│
+│  │ Azure Blob       │  │ Azure AI Document Intelligence        ││
+│  │ Storage          │  │ (prebuilt-layout → Markdown + JSON)   ││
+│  └──────────────────┘  └──────────────────────────────────────┘│
 └────────────────────────────┬────────────────────────────────────┘
                              │
                              ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│                    STORAGE & INDEXING                            │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────────┐│
-│  │ Vector Database  │  │   SQL Database   │  │  File Storage ││
-│  │ (Qdrant/Chroma)  │  │   (SQLite)       │  │  (Local FS)   ││
-│  └──────────────────┘  └──────────────────┘  └───────────────┘│
+│               STORAGE, METADATA & VECTOR RETRIEVAL               │
+│  ┌────────────────────────────────────────────────────────────┐ │
+│  │ Azure AI Search (Unified Index)                             │ │
+│  │ • content (text) • contentVector (embeddings)               │ │
+│  │ • filterable metadata • semantic ranking • skillsets (NER)  │ │
+│  └────────────────────────────────────────────────────────────┘ │
 └────────────────────────────┬────────────────────────────────────┘
                              │
                              ▼
@@ -105,7 +102,7 @@ A local, AI-powered system to analyze Indian IPO Red Herring Prospectus (RHP) do
 │  │              LLM CONFIGURATION                             │ │
 │  │  • Context Model: Qwen2.5 32B / Mixtral 8x22B            │ │
 │  │  • Reasoning Model: Meta-Llama-3.3-70B-Instruct          │ │
-│  │  • Summarizer: Llama-3.2-8B-Instruct (local)             │ │
+│  │  • Summarizer: Llama-3.2-8B-Instruct (batch/optional)     │ │
 │  │  • Embeddings: gte-large-en-v1.5 / nomic-embed-text-v1.5 │ │
 │  └────────────────────────────────────────────────────────────┘ │
 └────────────────────────────┬────────────────────────────────────┘
@@ -125,17 +122,21 @@ A local, AI-powered system to analyze Indian IPO Red Herring Prospectus (RHP) do
 ```
 RHP PDF Input
     ↓
-[Phase 1: Ingestion] → Parse PDF, Extract Tables, Map Sections
+[Phase 0: Upload] → Upload PDF to Azure Blob Storage (input container)
     ↓
-[Phase 2: Preprocessing] → Entity Extraction, Financial Parsing
+[Phase 1: Document Intelligence] → prebuilt-layout → Markdown + structured layout JSON
     ↓
-[Phase 3: Chunking] → Semantic Chunking, Vectorization
+[Phase 2: Raw Data Layer] → Persist Markdown + tables JSON to Blob Storage (raw container)
     ↓
-[Phase 4: Analysis] → Multi-Agent Processing
+[Phase 3: Indexing] → Chunk Markdown by headings → generate embeddings → push to Azure AI Search index
     ↓
-[Phase 5: Critique] → Self-Critic Review & Verification
+[Phase 4: Enrichment] → Azure AI Search skillset executes (e.g., NER) → writes metadata fields
     ↓
-[Phase 6: Report Assembly] → Generate Markdown/PDF
+[Phase 5: Analysis] → Multi-agent retrieval via Azure AI Search (OData filters + semantic ranker)
+    ↓
+[Phase 6: Critique] → Self-Critic verification + citation enforcement
+    ↓
+[Phase 7: Report Assembly] → Generate Markdown/PDF
     ↓
 Final Report Output
 ```
@@ -147,58 +148,106 @@ Final Report Output
 ### 3.1 Ingestion Tier
 
 #### 3.1.1 PDF Processing Module
-**Purpose**: Extract text, images, and structure from RHP PDF
+**Purpose**: Extract text, layout, tables, and page-level structure from RHP PDFs using Azure-managed services.
 
-**Components**:
-- **Primary Parser**: PyMuPDF (fitz)
-  - Fast, handles both digital and scanned PDFs
-  - Extracts text with position coordinates
-  - Handles embedded images
+**Core Approach**:
+- Upload the source PDF to **Azure Blob Storage**.
+- Invoke **Azure AI Document Intelligence** using the **prebuilt-layout** model.
+- Use **native Markdown output** as the canonical document representation for downstream section mapping and chunking.
+- Persist all raw outputs (Markdown + structured JSON) into a Blob Storage **Raw Data** layer.
 
-- **Fallback Parser**: pdfplumber
-  - Better table detection
-  - More accurate layout preservation
-  - Used when PyMuPDF struggles with complex layouts
-
-- **OCR Engine**: Tesseract (via pytesseract)
-  - For scanned/image-based pages
-  - Language: English + Hindi (Indian RHPs may have Hindi text)
+**Key Outputs** (Raw Layer):
+- `document.md` (layout-aware Markdown)
+- `layout.json` (full analyze result, including tables, spans, bounding regions)
+- `tables.json` (normalized tables as JSON objects)
 
 **Implementation Details**:
 ```python
-class PDFProcessor:
-    """
-    Handles PDF parsing with multiple strategies
-    """
-    def __init__(self, pdf_path: str):
-        self.pdf_path = pdf_path
-        self.metadata = {}
-        self.pages = []
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
 
-    def extract_with_pymupdf(self) -> List[Page]:
-        """Primary extraction method"""
-        pass
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+from azure.ai.documentintelligence import DocumentIntelligenceClient
+from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
 
-    def extract_with_pdfplumber(self) -> List[Page]:
-        """Fallback for complex layouts"""
-        pass
 
-    def detect_scanned_pages(self) -> List[int]:
-        """Identify pages needing OCR"""
-        pass
+@dataclass
+class DocumentArtifacts:
+    """Pointers to raw artifacts persisted in Azure Blob Storage."""
+    document_id: str
+    input_pdf_blob_url: str
+    markdown_blob_url: str
+    layout_json_blob_url: str
+    tables_json_blob_url: str
 
-    def apply_ocr(self, page_num: int) -> str:
-        """Apply OCR to scanned pages"""
-        pass
+
+class AzureDocumentIngestor:
+    """Runs Document Intelligence prebuilt-layout and persists raw outputs to Blob Storage."""
+
+    def __init__(self, *, endpoint: str, storage_account_url: str, container_input: str, container_raw: str):
+        self.credential = DefaultAzureCredential()
+        self.doc_client = DocumentIntelligenceClient(endpoint=endpoint, credential=self.credential)
+        self.blob_service = BlobServiceClient(account_url=storage_account_url, credential=self.credential)
+        self.container_input = container_input
+        self.container_raw = container_raw
+
+    def ingest(self, *, document_id: str, input_pdf_blob_path: str) -> DocumentArtifacts:
+        """Analyze an already-uploaded PDF in Blob Storage and write raw artifacts back to Blob Storage."""
+        input_blob = self.blob_service.get_blob_client(container=self.container_input, blob=input_pdf_blob_path)
+
+        poller = self.doc_client.begin_analyze_document(
+            model_id="prebuilt-layout",
+            analyze_request=AnalyzeDocumentRequest(url_source=input_blob.url),
+            output_content_format="markdown",
+        )
+        result = poller.result()
+
+        markdown_text = getattr(result, "content", "")  # Markdown output
+        layout_json = result.as_dict()
+        tables_json = self._extract_tables(layout_json)
+
+        markdown_blob_url = self._write_text(blob_name=f"{document_id}/document.md", text=markdown_text)
+        layout_json_blob_url = self._write_json(blob_name=f"{document_id}/layout.json", obj=layout_json)
+        tables_json_blob_url = self._write_json(blob_name=f"{document_id}/tables.json", obj=tables_json)
+
+        return DocumentArtifacts(
+            document_id=document_id,
+            input_pdf_blob_url=input_blob.url,
+            markdown_blob_url=markdown_blob_url,
+            layout_json_blob_url=layout_json_blob_url,
+            tables_json_blob_url=tables_json_blob_url,
+        )
+
+    def _extract_tables(self, layout_json: Dict[str, Any]) -> Dict[str, Any]:
+        """Normalize Document Intelligence tables into a JSON structure suitable for downstream parsers."""
+        return {"tables": layout_json.get("tables", [])}
+
+    def _write_text(self, *, blob_name: str, text: str) -> str:
+        blob = self.blob_service.get_blob_client(container=self.container_raw, blob=blob_name)
+        blob.upload_blob(text.encode("utf-8"), overwrite=True)
+        return blob.url
+
+    def _write_json(self, *, blob_name: str, obj: Dict[str, Any]) -> str:
+        import json
+
+        blob = self.blob_service.get_blob_client(container=self.container_raw, blob=blob_name)
+        blob.upload_blob(json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8"), overwrite=True)
+        return blob.url
 ```
 
 #### 3.1.2 Table Extraction Module
-**Purpose**: Extract financial tables and structured data
+**Purpose**: Extract financial tables and structured data using Azure AI Document Intelligence output.
 
 **Strategy**:
-- Use `unstructured.io` for initial detection
-- Use `pdfplumber` for precise extraction
-- Use `camelot-py` as fallback for complex tables
+- Use **Azure AI Document Intelligence (prebuilt-layout)** to detect tables and extract them as structured objects.
+- Normalize tables into JSON (cells, row/column indices, spans, confidence, and page anchors when available).
+- Store the extracted tables JSON in Azure Blob Storage as the **Raw Data** layer.
+
+**Why this works well for RHPs**:
+- Table structure is extracted consistently without local PDF heuristics.
+- The same analysis result also yields a Markdown representation that can cross-reference the tables.
+- Downstream analyzers operate on a stable JSON contract instead of PDF rendering quirks.
 
 **Table Types to Extract**:
 1. Financial Statements (P&L, Balance Sheet, Cash Flow)
@@ -216,33 +265,50 @@ class PDFProcessor:
 
 **Implementation**:
 ```python
-class TableExtractor:
-    """
-    Multi-strategy table extraction
-    """
-    def __init__(self):
-        self.strategies = ['unstructured', 'pdfplumber', 'camelot']
+from typing import Any, Dict, List
 
-    def extract_tables(self, pdf_path: str, page_range: tuple) -> List[Table]:
-        """Extract tables with confidence scores"""
+
+class DocumentIntelligenceTableExtractor:
+    """Transforms Document Intelligence table objects into typed domain tables."""
+
+    def normalize(self, *, tables_json: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Return normalized table objects (stable schema) for financial parsers."""
+        tables = tables_json.get("tables", [])
+        normalized: List[Dict[str, Any]] = []
+        for table in tables:
+            normalized.append(
+                {
+                    "rowCount": table.get("rowCount"),
+                    "columnCount": table.get("columnCount"),
+                    "cells": table.get("cells", []),
+                    "boundingRegions": table.get("boundingRegions", []),
+                    "spans": table.get("spans", []),
+                }
+            )
+        return normalized
+
+    def classify_table(self, table: Dict[str, Any]) -> str:
+        """Classify table type (P&L / Balance Sheet / Cash Flow / Shareholding, etc.)."""
         pass
 
-    def classify_table(self, table: Table) -> str:
-        """Classify table type using heuristics + LLM"""
-        pass
-
-    def parse_financial_statement(self, table: Table) -> FinancialData:
-        """Parse specific financial statement types"""
+    def parse_financial_statement(self, table: Dict[str, Any]) -> FinancialData:
+        """Parse a normalized table into FinancialData (rule-based + optional LLM assist)."""
         pass
 ```
 
 #### 3.1.3 Section Mapping Module
 **Purpose**: Build hierarchical structure of RHP document
 
-**Approach**:
-- Analyze font sizes and styles to identify headers
-- Use regex patterns for common section headers
-- Build tree structure of sections
+**Approach (Markdown-First)**:
+- Use **Document Intelligence native Markdown output** as the canonical text.
+- Identify headings using Markdown tokens:
+    - `#` → Level 1 section
+    - `##` → Level 2 section
+    - `###` → Level 3 section
+- Build a section tree by streaming through headings in order.
+- Persist section boundaries as metadata for indexing (e.g., `section_name`, `section_level`, and optional `start_page`/`end_page` derived from Document Intelligence spans/bounding regions).
+
+This removes the need for brittle font-size heuristics and regex-only section detection.
 
 **Key Sections to Identify**:
 1. Summary of Prospectus
@@ -261,29 +327,25 @@ class SectionMapper:
     """
     Creates hierarchical document structure
     """
-    SECTION_PATTERNS = {
-        'risk': r'RISK\s+FACTORS?',
-        'business': r'(BUSINESS|OUR\s+COMPANY)',
-        'financial': r'FINANCIAL\s+(STATEMENTS?|INFORMATION)',
-        # ... more patterns
-    }
-
-    def build_hierarchy(self, pages: List[Page]) -> SectionTree:
-        """Build document section tree"""
+    def build_hierarchy_from_markdown(self, markdown_text: str) -> "SectionTree":
+        """Build a section tree using Markdown heading levels (#, ##, ###)."""
         pass
 
-    def extract_section_boundaries(self) -> Dict[str, Tuple[int, int]]:
-        """Get page ranges for each section"""
+    def extract_section_boundaries(self, markdown_text: str) -> Dict[str, Dict]:
+        """Return boundaries/metadata used as Azure AI Search filters (e.g., section_name, section_level)."""
         pass
 ```
 
 #### 3.1.4 Entity Extraction Module
-**Purpose**: Extract key entities (companies, people, locations)
+**Purpose**: Extract and persist key entities (companies, people, locations) as filterable metadata for agents.
 
-**Models to Use**:
-- **Primary**: `dslim/bert-base-NER` (Hugging Face)
-- **Alternative**: `xlm-roberta-large-finetuned-conll03-english`
-- **Indian Entities**: Fine-tune on Indian company names
+**Primary Mechanism (Azure-native)**:
+- Use **Azure AI Search skillsets** during indexing to run entity extraction (NER).
+- Persist results into an index field such as `entities` (collection) and/or structured fields like `people`, `organizations`, `locations`.
+- This ensures entity metadata stays aligned to the indexed chunks and can be used for OData filtering and aggregations.
+
+**Optional Override (Custom Model)**:
+- If higher recall is required for Indian promoter names / group entities, add a custom skill (Azure Function) or a batch enrichment step that writes enriched entity fields back to Azure AI Search.
 
 **Entities to Extract**:
 - Company name and subsidiaries
@@ -294,27 +356,30 @@ class SectionMapper:
 - Auditors
 - Locations (office, manufacturing)
 
-**Implementation**:
+**Implementation (Skillset sketch)**:
 ```python
-class EntityExtractor:
-    """
-    NER-based entity extraction
-    """
-    def __init__(self, model_name: str = "dslim/bert-base-NER"):
-        self.ner_pipeline = pipeline("ner", model=model_name)
-        self.entity_cache = {}
+from typing import Dict
 
-    def extract_entities(self, text: str) -> Dict[str, List[str]]:
-        """Extract and categorize entities"""
-        pass
 
-    def resolve_coreferences(self, entities: List[Entity]) -> List[Entity]:
-        """Resolve entity mentions to canonical forms"""
+class EntityEnrichment:
+    """Represents entity extraction configured as an Azure AI Search skillset."""
+
+    def build_skillset(self) -> Dict:
+        """Return a JSON-like dict used to create the skillset via Azure AI Search management APIs."""
+        # In practice this includes an EntityRecognitionSkill + outputFieldMappings to `entities`.
         pass
 ```
 
 #### 3.1.5 Financial Parser Module
-**Purpose**: Extract financial metrics and calculate ratios
+**Purpose**: Extract financial metrics from layout tables and compute ratios used by the decision scorecard.
+
+**Inputs**:
+- `tables.json` from Document Intelligence (normalized cell-based tables)
+- Markdown narrative (`document.md`) for qualitative qualifiers (restated vs non-restated, accounting policy notes)
+
+**Key Design Choice**:
+- Financial extraction runs primarily on **structured table JSON**, not PDF rendering.
+- Output fields should be written back into Azure AI Search metadata (when chunk-level) and/or stored as derived artifacts in Blob Storage for auditability.
 
 **Metrics to Extract**:
 - Revenue, EBITDA, PAT (3-5 years)
@@ -326,129 +391,165 @@ class EntityExtractor:
 **Implementation**:
 ```python
 class FinancialParser:
-    """
-    Extracts and computes financial metrics
-    """
-    def parse_financial_statements(self, tables: List[Table]) -> FinancialData:
-        """Parse P&L, Balance Sheet, Cash Flow"""
+    """Extracts and computes financial metrics using normalized table JSON."""
+
+    def parse_financial_statements(self, normalized_tables: list) -> FinancialData:
+        """Parse P&L, Balance Sheet, Cash Flow from Document Intelligence tables."""
         pass
 
     def calculate_ratios(self, financials: FinancialData) -> Dict[str, float]:
-        """Calculate key financial ratios"""
+        """Calculate key financial ratios."""
         ratios = {
             'roe': self.calc_roe(financials),
             'roce': self.calc_roce(financials),
             'debt_equity': self.calc_debt_equity(financials),
             'current_ratio': self.calc_current_ratio(financials),
-            # New Age Metrics
-            'contribution_margin': self.calc_contribution_margin(financials),
-            'cac_ltv': self.calc_cac_ltv(financials),
-            # Risk Metrics
             'contingent_liabilities_to_nw': self.calc_contingent_liabilities_ratio(financials),
         }
         return ratios
 
     def detect_divergences(self, financials: FinancialData) -> List[str]:
-        """
-        Identify 'Window Dressing' signals:
-        1. Revenue growth vs Receivables growth (Channel Stuffing)
-        2. EBITDA vs CFO (Paper profits)
-        """
-        pass
-
-    def detect_trends(self, time_series: Dict[str, List[float]]) -> TrendAnalysis:
-        """Identify growth trends and anomalies"""
+        """Identify earnings quality risks (e.g., receivables growth vs revenue growth, CFO vs EBITDA gap)."""
         pass
 ```
 
 ### 3.2 Storage & Indexing Layer
 
-#### 3.2.1 Vector Database (Qdrant)
-**Purpose**: Semantic search across document chunks
+#### 3.2.1 Azure AI Search (Unified Vector + Metadata Index)
+**Purpose**: Unified retrieval plane for both semantic vectors and filterable metadata (replacing Qdrant + SQLite).
 
-**Why Qdrant**:
-- Easy local setup (Docker or standalone)
-- Excellent filtering capabilities
-- Good performance for single-user scenarios
-- Persistent storage
+**Core Principles**:
+- Every chunk (narrative or table-derived) becomes a searchable document in **one Azure AI Search index**.
+- The index stores:
+  - `content` (searchable text)
+  - `contentVector` (vector embedding)
+  - Filterable metadata (e.g., `section_name`, `chunk_type`, `fiscal_year`, `is_restated`)
+  - Citation anchors (page numbers, blob URIs, offsets/spans)
 
-**Schema**:
+**Retrieval Features Used**:
+- **Vector search** for semantic similarity.
+- **OData filters** for deterministic scope control (e.g., risk-only retrieval).
+- **Semantic ranking (L3)** for improved precision on forensic / accounting questions.
+- **AI Skillsets** during indexing (e.g., entity extraction) to populate structured metadata.
+
+**Unified Index Schema (Conceptual)**:
+- `id` (key)
+- `document_id` (filterable)
+- `section_name` (filterable)
+- `section_level` (filterable)
+- `chunk_type` (filterable: `narrative|table|mixed`)
+- `content` (searchable)
+- `contentVector` (vector, searchable)
+- `page_start`, `page_end` (filterable)
+- `is_restated` (filterable)
+- `fiscal_year` (filterable)
+- `table_blob_url` (retrievable)
+- `source_pdf_blob_url` (retrievable)
+- `citations` (collection of strings or structured JSON)
+- `entities` (collection, populated by skillset)
+
+**Implementation Sketch (Index + Semantic Configuration)**:
 ```python
-from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct
+from azure.identity import DefaultAzureCredential
+from azure.search.documents.indexes import SearchIndexClient
+from azure.search.documents.indexes.models import (
+    SearchIndex,
+    SearchField,
+    SearchFieldDataType,
+    SimpleField,
+    SearchableField,
+    VectorSearch,
+    HnswAlgorithmConfiguration,
+    VectorSearchProfile,
+    SemanticConfiguration,
+    SemanticField,
+    SemanticPrioritizedFields,
+    SemanticSearch,
+)
 
-class VectorStore:
-    """
-    Manages vector storage for semantic search
-    """
-    def __init__(self, collection_name: str = "rhp_chunks"):
-        self.client = QdrantClient(path="./qdrant_storage")
-        self.collection_name = collection_name
 
-    def create_collection(self):
-        self.client.create_collection(
-            collection_name=self.collection_name,
-            vectors_config=VectorParams(size=1024, distance=Distance.COSINE)
+class AzureSearchIndexManager:
+    def __init__(self, *, endpoint: str, index_name: str):
+        self.credential = DefaultAzureCredential()
+        self.client = SearchIndexClient(endpoint=endpoint, credential=self.credential)
+        self.index_name = index_name
+
+    def create_or_update(self, *, embedding_dimensions: int) -> None:
+        fields = [
+            SimpleField(name="id", type=SearchFieldDataType.String, key=True),
+            SimpleField(name="document_id", type=SearchFieldDataType.String, filterable=True),
+            SimpleField(name="section_name", type=SearchFieldDataType.String, filterable=True, facetable=True),
+            SimpleField(name="section_level", type=SearchFieldDataType.Int32, filterable=True),
+            SimpleField(name="chunk_type", type=SearchFieldDataType.String, filterable=True, facetable=True),
+            SearchableField(name="content", type=SearchFieldDataType.String, analyzer_name="en.lucene"),
+            SearchField(
+                name="contentVector",
+                type=SearchFieldDataType.Collection(SearchFieldDataType.Single),
+                searchable=True,
+                vector_search_dimensions=embedding_dimensions,
+                vector_search_profile_name="hnsw-profile",
+            ),
+            SimpleField(name="page_start", type=SearchFieldDataType.Int32, filterable=True),
+            SimpleField(name="page_end", type=SearchFieldDataType.Int32, filterable=True),
+            SimpleField(name="is_restated", type=SearchFieldDataType.Boolean, filterable=True),
+            SimpleField(name="fiscal_year", type=SearchFieldDataType.String, filterable=True, facetable=True),
+            SimpleField(name="table_blob_url", type=SearchFieldDataType.String, retrievable=True),
+            SimpleField(name="source_pdf_blob_url", type=SearchFieldDataType.String, retrievable=True),
+            SearchField(
+                name="entities",
+                type=SearchFieldDataType.Collection(SearchFieldDataType.String),
+                filterable=True,
+                facetable=True,
+            ),
+        ]
+
+        vector_search = VectorSearch(
+            algorithms=[HnswAlgorithmConfiguration(name="hnsw")],
+            profiles=[VectorSearchProfile(name="hnsw-profile", algorithm_configuration_name="hnsw")],
         )
 
-    def add_chunks(self, chunks: List[Chunk], embeddings: List[List[float]]):
-        """Add document chunks with embeddings"""
-        points = [
-            PointStruct(
-                id=chunk.id,
-                vector=embedding,
-                payload={
-                    "text": chunk.text,
-                    "section": chunk.section,
-                    "page_num": chunk.page_num,
-                    "chunk_type": chunk.type,  # 'narrative' or 'table'
-                    "metadata": chunk.metadata
-                }
-            )
-            for chunk, embedding in zip(chunks, embeddings)
-        ]
-        self.client.upsert(collection_name=self.collection_name, points=points)
+        semantic = SemanticSearch(
+            configurations=[
+                SemanticConfiguration(
+                    name="rhp-semantic",
+                    prioritized_fields=SemanticPrioritizedFields(
+                        content_fields=[SemanticField(field_name="content")]
+                    ),
+                )
+            ]
+        )
 
-    def search(self, query_vector: List[float], filters: Dict, top_k: int = 5):
-        """Semantic search with filters"""
-        pass
+        index = SearchIndex(name=self.index_name, fields=fields, vector_search=vector_search, semantic_search=semantic)
+        self.client.create_or_update_index(index)
 ```
 
-**Chunking Strategy**:
-- **Chunk Size**: 500-1500 tokens
-- **Overlap**: 100 tokens
-- **Chunking Method**: Semantic chunking (split on section boundaries)
-- **Separate Storage**: Narrative text vs. tables
+**Skillsets (Entity Extraction) During Indexing**:
+- Use an Azure AI Search **skillset** (built-in cognitive skills backed by Azure AI Language) to extract named entities.
+- Write the extracted entities into the `entities` field so agents can filter or aggregate (e.g., promoter name mentions).
 
-#### 3.2.2 SQL Database (SQLite)
-**Purpose**: Store structured data and metadata
+#### 3.2.2 Azure Blob Storage (Input + Raw Data + Outputs)
+**Purpose**: Durable storage for original PDFs, raw Document Intelligence outputs, and generated reports.
 
-**Schema**:
-```sql
--- Document metadata
-CREATE TABLE documents (
-    id INTEGER PRIMARY KEY,
-    filename TEXT,
-    company_name TEXT,
-    upload_date TIMESTAMP,
-    total_pages INTEGER,
-    processing_status TEXT,
-    issue_size REAL,
-    price_band TEXT
-);
-
--- Extracted sections
-CREATE TABLE sections (
-    id INTEGER PRIMARY KEY,
-    document_id INTEGER,
-    section_name TEXT,
-    start_page INTEGER,
-    end_page INTEGER,
-    word_count INTEGER,
-    FOREIGN KEY (document_id) REFERENCES documents(id)
-);
-
--- Financial data
+**Container Structure (Recommended)**:
+```
+blob://{account}
+├── input/
+│   └── {document_id}/original.pdf
+├── raw/
+│   └── {document_id}/
+│       ├── document.md
+│       ├── layout.json
+│       └── tables.json
+├── derived/
+│   └── {document_id}/
+│       ├── chunks.jsonl
+│       └── embeddings.jsonl  (optional audit/export)
+└── outputs/
+    └── {document_id}/
+        ├── report.md
+        ├── report.pdf
+        └── scorecard.json
+```
 CREATE TABLE financial_data (
     id INTEGER PRIMARY KEY,
     document_id INTEGER,
@@ -896,8 +997,9 @@ class PromoterExtractor:
     """
     Extracts promoter details from multiple RHP sections
     """
-    def __init__(self, vector_store: VectorStore, citation_mgr: CitationManager):
-        self.vector_store = vector_store
+    def __init__(self, search_client: SearchClient, embedding_provider: "EmbeddingProvider", citation_mgr: CitationManager):
+        self.search_client = search_client
+        self.embedding_provider = embedding_provider
         self.citation_mgr = citation_mgr
 
     def extract_promoters(self, state: AnalysisState) -> List[PromoterDossier]:
@@ -945,13 +1047,24 @@ class PromoterExtractor:
 
     def _retrieve_section(self, section_name: str, state: AnalysisState) -> List[Chunk]:
         """Retrieve chunks from specific RHP section"""
-        query_vector = self._embed_query(section_name)
-        results = self.vector_store.search(
-            query_vector=query_vector,
-            filters={"section": section_name},
-            top_k=20
+        query_vector = self.embedding_provider.embed_query(section_name)
+        vector_query = VectorizedQuery(vector=query_vector, k_nearest_neighbors=20, fields="contentVector")
+
+        # Azure AI Search uses OData filter strings (not dicts)
+        odata_filter = f"section_name eq '{section_name}'"
+        results = self.search_client.search(
+            search_text=section_name,
+            vector_queries=[vector_query],
+            filter=odata_filter,
+            top=20,
+            query_type="semantic",
+            semantic_configuration_name="rhp-semantic",
         )
-        return results
+        return [self._to_chunk(r) for r in results]
+
+    def _to_chunk(self, search_doc: Dict) -> Chunk:
+        """Convert an Azure AI Search document to internal Chunk type."""
+        pass
 
     def _parse_promoter_profiles(self, context: List[Chunk]) -> Dict:
         """Use LLM to extract structured promoter profiles"""
@@ -1221,8 +1334,9 @@ class OrderBookAnalyzer:
     """
     Analyzes order book disclosure in RHP
     """
-    def __init__(self, vector_store: VectorStore, citation_mgr: CitationManager):
-        self.vector_store = vector_store
+    def __init__(self, search_client: SearchClient, embedding_provider: "EmbeddingProvider", citation_mgr: CitationManager):
+        self.search_client = search_client
+        self.embedding_provider = embedding_provider
         self.citation_mgr = citation_mgr
 
     def analyze_order_book(self, state: AnalysisState, sector: str) -> OrderBookAnalysis:
@@ -1236,11 +1350,23 @@ class OrderBookAnalyzer:
             return OrderBookAnalysis(applicable=False)
 
         # Search for order book section
-        order_book_context = self.vector_store.search(
-            query_vector=self._embed_query("order book unexecuted orders outstanding"),
-            filters={},
-            top_k=10
-        )
+        query = "order book unexecuted orders outstanding"
+        query_vector = self.embedding_provider.embed_query(query)
+        vector_query = VectorizedQuery(vector=query_vector, k_nearest_neighbors=10, fields="contentVector")
+
+        # If the RHP has a dedicated section, constrain; else keep broad.
+        # Example: odata_filter = "section_name eq 'OUR BUSINESS'"
+        order_book_context = [
+            self._to_chunk(r)
+            for r in self.search_client.search(
+                search_text=query,
+                vector_queries=[vector_query],
+                filter=None,
+                top=10,
+                query_type="semantic",
+                semantic_configuration_name="rhp-semantic",
+            )
+        ]
 
         if not order_book_context:
             return OrderBookAnalysis(applicable=True)  # Expected but not found
@@ -1275,6 +1401,10 @@ class OrderBookAnalyzer:
     def _extract_order_book_data(self, context: List[Chunk]) -> Dict:
         """Use LLM to extract structured order book data"""
         # Implementation with LLM
+        pass
+
+    def _to_chunk(self, search_doc: Dict) -> Chunk:
+        """Convert an Azure AI Search document to internal Chunk type."""
         pass
 ```
 
@@ -2611,15 +2741,13 @@ class StubPeriodAnalysis:
 [tool.poetry.dependencies]
 python = "^3.10"
 
-# PDF Processing
-PyMuPDF = "^1.23.0"  # fitz
-pdfplumber = "^0.10.0"
-camelot-py = "^0.11.0"
-pytesseract = "^0.3.10"
-pdf2image = "^1.16.3"
+# Azure (core)
+azure-identity = "^1.16.0"
+azure-storage-blob = "^12.20.0"
+azure-ai-documentintelligence = "^1.0.0"
+azure-search-documents = "^11.6.0"
 
 # Document Processing
-unstructured = "^0.11.0"
 python-docx = "^1.0.0"
 
 # LLM & NLP
@@ -2629,18 +2757,6 @@ sentence-transformers = "^2.2.0"
 transformers = "^4.36.0"
 torch = "^2.1.0"
 huggingface-hub = "^0.20.0"
-
-# Vector Database
-qdrant-client = "^1.7.0"
-# Alternative: chromadb = "^0.4.0"
-
-# Database
-sqlalchemy = "^2.0.0"
-alembic = "^1.13.0"
-
-# NER & Entity Extraction
-spacy = "^3.7.0"
-# en_core_web_sm model
 
 # Financial Analysis
 pandas = "^2.1.0"
@@ -2671,25 +2787,30 @@ pytest-asyncio = "^0.21.0"
 **Minimum**:
 - CPU: 4 cores
 - RAM: 16 GB
-- Storage: 50 GB free
+- Storage: 10 GB free (local), plus Azure Storage capacity
 - Python: 3.10+
 
 **Recommended**:
 - CPU: 8+ cores
 - RAM: 32 GB
-- GPU: NVIDIA GPU with 8GB+ VRAM (for local summarizer)
-- Storage: 100 GB SSD
+- Storage: 50+ GB SSD (local), plus Azure Storage capacity
 - Python: 3.11
 
 ### 6.3 External Services
 
 **Required**:
-- Hugging Face Account (for API access)
-- Hugging Face API Token (free tier sufficient)
+- Azure Subscription
+- Azure AI Document Intelligence resource (endpoint)
+- Azure AI Search service (endpoint)
+- Azure Storage Account (Blob)
+- Identity: Managed Identity (preferred) or Service Principal for `DefaultAzureCredential`
 
 **Optional**:
-- Ollama (for local LLM serving)
-- Docker (for Qdrant if not using embedded mode)
+- Azure Key Vault (store non-managed credentials/config)
+- Azure OpenAI (hosted embeddings / summarization)
+- Hugging Face Account + Token (for model API access)
+
+---
 
 ---
 
@@ -2700,35 +2821,74 @@ pytest-asyncio = "^0.21.0"
 Each agent follows this pattern:
 ```python
 from abc import ABC, abstractmethod
+from typing import Dict, List, Optional
+
+from azure.identity import DefaultAzureCredential
+from azure.search.documents import SearchClient
+from azure.search.documents.models import VectorizedQuery
 
 class BaseAgent(ABC):
     """
     Base class for all analysis agents
     """
-    def __init__(self, llm: ReasoningLLM, vector_store: VectorStore, citation_mgr: CitationManager):
+    def __init__(
+        self,
+        llm: ReasoningLLM,
+        search_client: SearchClient,
+        citation_mgr: CitationManager,
+        *,
+        semantic_configuration: str = "rhp-semantic",
+        embedding_provider: Optional["EmbeddingProvider"] = None,
+    ):
         self.llm = llm
-        self.vector_store = vector_store
+        self.search_client = search_client
         self.citation_mgr = citation_mgr
         self.name = self.__class__.__name__
+        self.semantic_configuration = semantic_configuration
+        self.embedding_provider = embedding_provider
 
     @abstractmethod
     def analyze(self, state: AnalysisState) -> AgentAnalysis:
         """Perform agent-specific analysis"""
         pass
 
-    def retrieve_context(self, query: str, filters: Dict) -> List[Chunk]:
-        """Retrieve relevant chunks from vector store"""
-        results = self.vector_store.search(
-            query_vector=self._embed_query(query),
-            filters=filters,
-            top_k=10
-        )
-        return results
+    def retrieve_context(
+        self,
+        query: str,
+        *,
+        odata_filter: Optional[str] = None,
+        top_k: int = 10,
+        use_semantic_ranker: bool = True,
+    ) -> List[Chunk]:
+        """Retrieve relevant chunks from Azure AI Search.
 
-    def _embed_query(self, query: str) -> List[float]:
-        """Convert query to embedding"""
-        embedding_model = SentenceTransformer("nomic-ai/nomic-embed-text-v1.5")
-        return embedding_model.encode(query).tolist()
+        Retrieval pattern:
+        - Vector similarity over `contentVector`
+        - Optional OData filter to constrain scope (e.g., section_name)
+        - Optional Semantic Ranking (L3) to improve forensic query precision
+
+        Example filter:
+        - section_name eq 'RISK_FACTORS'
+        """
+        if not self.embedding_provider:
+            raise ValueError("embedding_provider is required for vector retrieval")
+
+        query_vector = self.embedding_provider.embed_query(query)
+        vector_query = VectorizedQuery(vector=query_vector, k_nearest_neighbors=top_k, fields="contentVector")
+
+        results = self.search_client.search(
+            search_text=query,
+            vector_queries=[vector_query],
+            filter=odata_filter,
+            top=top_k,
+            query_type="semantic" if use_semantic_ranker else "simple",
+            semantic_configuration_name=self.semantic_configuration if use_semantic_ranker else None,
+        )
+        return [self._to_chunk(r) for r in results]
+
+    def _to_chunk(self, search_doc: Dict) -> Chunk:
+        """Convert an Azure AI Search document to internal Chunk type."""
+        pass
 
     def cite(self, claim_id: str, chunk: Chunk):
         """Attach citation for downstream audit trail"""
@@ -2740,6 +2900,13 @@ class BaseAgent(ABC):
             text_snippet=chunk.text[:280]
         )
         self.citation_mgr.attach(claim_id, citation)
+
+
+class EmbeddingProvider:
+    """Abstraction so query embeddings can be generated by Azure OpenAI, Hugging Face, or local models."""
+
+    def embed_query(self, text: str) -> List[float]:
+        raise NotImplementedError
 ```
 
 ### 7.2 Individual Agent Specifications
@@ -2888,9 +3055,16 @@ class PromoterDueDiligenceAgent(BaseAgent):
     """
     Comprehensive promoter background analysis
     """
-    def __init__(self, llm: ReasoningLLM, vector_store: VectorStore,
-                 citation_mgr: CitationManager, promoter_extractor: PromoterExtractor):
-        super().__init__(llm, vector_store, citation_mgr)
+    def __init__(
+        self,
+        llm: ReasoningLLM,
+        search_client: SearchClient,
+        citation_mgr: CitationManager,
+        promoter_extractor: PromoterExtractor,
+        *,
+        embedding_provider: EmbeddingProvider,
+    ):
+        super().__init__(llm, search_client, citation_mgr, embedding_provider=embedding_provider)
         self.promoter_extractor = promoter_extractor
 
     def analyze(self, state: AnalysisState) -> AgentAnalysis:
@@ -2903,7 +3077,7 @@ class PromoterDueDiligenceAgent(BaseAgent):
         # Retrieve additional context
         context = self.retrieve_context(
             query="promoters common pursuits interest benefits litigation directorships",
-            filters={}
+            odata_filter=None
         )
 
         # Build prompt
@@ -3108,11 +3282,17 @@ class CapitalStructureAgent(BaseAgent):
     """
     Analyzes WACA, Pre-IPO rounds, float, and OFS
     """
-    def __init__(self, llm: ReasoningLLM, vector_store: VectorStore,
-                 citation_mgr: CitationManager,
-                 pre_ipo_analyzer: PreIPOInvestorAnalyzer,
-                 float_calculator: FloatCalculator):
-        super().__init__(llm, vector_store, citation_mgr)
+    def __init__(
+        self,
+        llm: ReasoningLLM,
+        search_client: SearchClient,
+        citation_mgr: CitationManager,
+        pre_ipo_analyzer: PreIPOInvestorAnalyzer,
+        float_calculator: FloatCalculator,
+        *,
+        embedding_provider: EmbeddingProvider,
+    ):
+        super().__init__(llm, search_client, citation_mgr, embedding_provider=embedding_provider)
         self.pre_ipo_analyzer = pre_ipo_analyzer
         self.float_calculator = float_calculator
 
@@ -3136,7 +3316,7 @@ class CapitalStructureAgent(BaseAgent):
         # Retrieve relevant sections
         cap_struct_context = self.retrieve_context(
             query="capital structure shareholding pattern weighted average cost of acquisition pre-ipo placement",
-            filters={"section": "capital_structure"}
+            odata_filter="section_name eq 'CAPITAL STRUCTURE'"
         )
 
         prompt = CAP_STRUCTURE_PROMPT.format(
@@ -3264,12 +3444,18 @@ class ForensicAccountantAgent(BaseAgent):
     """
     Enhanced forensic analysis with cash flow and working capital deep-dive
     """
-    def __init__(self, llm: ReasoningLLM, vector_store: VectorStore,
-                 citation_mgr: CitationManager,
-                 cash_flow_analyzer: EnhancedCashFlowAnalyzer,
-                 wc_analyzer: WorkingCapitalAnalyzer,
-                 stub_analyzer: StubPeriodAnalyzer):
-        super().__init__(llm, vector_store, citation_mgr)
+    def __init__(
+        self,
+        llm: ReasoningLLM,
+        search_client: SearchClient,
+        citation_mgr: CitationManager,
+        cash_flow_analyzer: EnhancedCashFlowAnalyzer,
+        wc_analyzer: WorkingCapitalAnalyzer,
+        stub_analyzer: StubPeriodAnalyzer,
+        *,
+        embedding_provider: EmbeddingProvider,
+    ):
+        super().__init__(llm, search_client, citation_mgr, embedding_provider=embedding_provider)
         self.cash_flow_analyzer = cash_flow_analyzer
         self.wc_analyzer = wc_analyzer
         self.stub_analyzer = stub_analyzer
@@ -3293,7 +3479,7 @@ class ForensicAccountantAgent(BaseAgent):
         # Retrieve context
         financial_context = self.retrieve_context(
             query="financial statements accounting policies restated results",
-            filters={"section": "financial"}
+            odata_filter="section_name eq 'FINANCIAL INFORMATION' or section_name eq 'FINANCIAL STATEMENTS'"
         )
 
         prompt = FORENSIC_PROMPT.format(
@@ -3525,7 +3711,7 @@ class RedFlagAgent(BaseAgent):
         # Retrieve risk factors section
         risk_context = self.retrieve_context(
             query="risk factors material risks company specific risks",
-            filters={"section": "risk_factors"}
+            odata_filter="section_name eq 'RISK FACTORS'"
         )
 
         prompt = RED_FLAG_PROMPT.format(
@@ -3710,7 +3896,7 @@ class GovernanceAgent(BaseAgent):
         # Retrieve governance context
         governance_context = self.retrieve_context(
             query="board directors independent audit committee remuneration related party transactions",
-            filters={}
+            odata_filter=None
         )
 
         # Extract RPT data from financial statements
@@ -3814,10 +4000,16 @@ class LegalAgent(BaseAgent):
     """
     Enhanced legal analysis with categorized contingent liabilities
     """
-    def __init__(self, llm: ReasoningLLM, vector_store: VectorStore,
-                 citation_mgr: CitationManager,
-                 cl_categorizer: ContingentLiabilityCategorizer):
-        super().__init__(llm, vector_store, citation_mgr)
+    def __init__(
+        self,
+        llm: ReasoningLLM,
+        search_client: SearchClient,
+        citation_mgr: CitationManager,
+        cl_categorizer: ContingentLiabilityCategorizer,
+        *,
+        embedding_provider: EmbeddingProvider,
+    ):
+        super().__init__(llm, search_client, citation_mgr, embedding_provider=embedding_provider)
         self.cl_categorizer = cl_categorizer
 
     def analyze(self, state: AnalysisState) -> AgentAnalysis:
@@ -3845,7 +4037,7 @@ class LegalAgent(BaseAgent):
         # Retrieve legal context
         legal_context = self.retrieve_context(
             query="litigation outstanding legal proceedings contingent liabilities material contracts",
-            filters={}
+            odata_filter=None
         )
 
         prompt = LEGAL_PROMPT.format(
@@ -3984,11 +4176,17 @@ class UtilizationAgent(BaseAgent):
     """
     Enhanced use of proceeds analysis with deployment tracking
     """
-    def __init__(self, llm: ReasoningLLM, vector_store: VectorStore,
-                 citation_mgr: CitationManager,
-                 objects_tracker: ObjectsOfIssueTracker,
-                 debt_analyzer: DebtStructureAnalyzer):
-        super().__init__(llm, vector_store, citation_mgr)
+    def __init__(
+        self,
+        llm: ReasoningLLM,
+        search_client: SearchClient,
+        citation_mgr: CitationManager,
+        objects_tracker: ObjectsOfIssueTracker,
+        debt_analyzer: DebtStructureAnalyzer,
+        *,
+        embedding_provider: EmbeddingProvider,
+    ):
+        super().__init__(llm, search_client, citation_mgr, embedding_provider=embedding_provider)
         self.objects_tracker = objects_tracker
         self.debt_analyzer = debt_analyzer
 
@@ -4009,7 +4207,7 @@ class UtilizationAgent(BaseAgent):
         # Retrieve context
         objects_context = self.retrieve_context(
             query="objects of the issue use of proceeds deployment schedule monitoring agency",
-            filters={}
+            odata_filter="section_name eq 'OBJECTS OF THE ISSUE'"
         )
 
         prompt = UTILIZATION_PROMPT.format(
@@ -4278,7 +4476,7 @@ class QAAgent(BaseAgent):
         # Retrieve relevant context
         context_chunks = self.retrieve_context(
             query=question,
-            filters={},
+            odata_filter=None,
             top_k=5
         )
 
@@ -4311,61 +4509,59 @@ class QAAgent(BaseAgent):
 
 ### 8.1 Detailed Phase Breakdown
 
-#### Phase 1: Ingestion & Preprocessing (15-20 minutes)
+#### Phase 1: Cloud Ingestion (2-8 minutes)
 
 **Steps**:
-1. **PDF Load** (1-2 min)
-   - Validate PDF integrity
-   - Extract metadata (page count, file size)
+1. **Upload to Azure Blob Storage** (< 1 min)
+    - Store `original.pdf` under `input/{document_id}/`
+    - Write basic metadata (filename, hash, upload time)
 
-2. **Text Extraction** (5-8 min)
-   - Parse all pages with PyMuPDF
-   - Identify scanned pages
-   - Apply OCR if needed
+2. **Document Intelligence Layout Analysis** (1-5 min)
+    - Run **prebuilt-layout**
+    - Request **Markdown output** for canonical text
+    - Extract tables and layout spans in the same call
 
-3. **Table Extraction** (5-7 min)
-   - Run unstructured.io detection
-   - Extract tables with pdfplumber
-   - Classify table types
-   - Parse financial statements
-
-4. **Section Mapping** (2-3 min)
-   - Analyze document structure
-   - Build section hierarchy
-   - Extract section boundaries
-
-5. **Entity Extraction** (3-5 min)
-   - Run NER on full document
-   - Extract companies, people, locations
-   - Resolve coreferences
-
-6. **Financial Parsing** (2-3 min)
-   - Extract financial metrics from tables
-   - Calculate ratios
-   - Identify trends
+3. **Persist Raw Data Layer** (< 1 min)
+    - Write `document.md`, `layout.json`, `tables.json` to `raw/{document_id}/`
 
 **Output**:
-- Structured document data
-- Extracted entities
-- Financial timeseries
-- Section map
+- Raw layout-aware Markdown
+- Structured table JSON objects
+- Layout/citation anchors (page references, spans)
 
-#### Phase 2: Chunking & Embedding (10-15 minutes)
+#### Phase 1.5: Index Configuration & Enrichment Setup (one-time + per-document)
+
+**One-time setup (per environment)**:
+1. **Create Azure AI Search Index**
+    - Define schema: `content`, `contentVector`, and filterable metadata
+2. **Configure Semantic Ranking (L3)**
+    - Create semantic configuration (e.g., `rhp-semantic`)
+3. **Attach Skillset (optional but recommended)**
+    - Entity extraction (NER)
+    - Key phrase extraction
+    - Custom skills (if needed) for domain-specific fields
+
+**Per-document execution**:
+- Ensure the document is registered and ready for indexing (document_id, blob URLs)
+
+#### Phase 2: Chunking, Embedding & Indexing (5-12 minutes)
 
 **Steps**:
-1. **Semantic Chunking** (5-7 min)
-   - Split text into 500-1500 token chunks
-   - Respect section boundaries
-   - Add metadata (section, page, type)
+1. **Markdown-Based Chunking** (2-5 min)
+    - Split Markdown into chunks by heading boundaries (`#`, `##`, `###`)
+    - Add metadata: `section_name`, `chunk_type`, `page_start/page_end`
 
-2. **Embedding Generation** (5-8 min)
-   - Generate embeddings for all chunks
-   - Batch processing (32 chunks at a time)
-   - Store in vector database
+2. **Embedding Generation** (2-6 min)
+    - Generate embeddings for each chunk (batch)
+    - Provider can be Hugging Face / Azure OpenAI / local model
+
+3. **Push to Azure AI Search** (1-3 min)
+    - Upload chunk docs with `contentVector`
+    - Skillset executes during indexing to populate fields like `entities`
 
 **Output**:
-- ~200-500 chunks with embeddings
-- Populated vector database
+- A single Azure AI Search index that supports vector, keyword, and semantic retrieval
+- Enriched metadata fields from skillsets (e.g., entities)
 
 #### Phase 2.5: Financial Modeling & Valuation Prep (8-10 minutes)
 
@@ -4490,14 +4686,13 @@ class QAAgent(BaseAgent):
 ### 8.2 Total Processing Time
 
 **Estimated Time**:
-- 300-page RHP: ~60-90 minutes
-- 500-page RHP: ~90-120 minutes
+- 300-page RHP: ~35-60 minutes (cloud ingestion + unified retrieval)
+- 500-page RHP: ~50-90 minutes
 
 **Breakdown**:
-- Ingestion: 25%
-- Embedding: 20%
-- Analysis: 45%
-- Reporting: 10%
+- Cloud ingestion + indexing: 20-30%
+- Analysis: 55-65%
+- Reporting: 10-15%
 
 ---
 
@@ -4508,15 +4703,15 @@ class QAAgent(BaseAgent):
 **Goal**: Basic end-to-end pipeline
 
 **Deliverables**:
-1. PDF ingestion pipeline
-   - Text extraction (PyMuPDF)
-   - Basic table extraction
-   - Section detection
+1. Cloud ingestion pipeline
+    - Upload PDF to Azure Blob Storage
+    - Document Intelligence `prebuilt-layout` → Markdown + tables JSON
+    - Markdown-based section mapping (`#`, `##`, `###`)
 
-2. Simple chunking and embedding
-   - Fixed-size chunks
-   - Basic embedding generation
-   - In-memory storage (no vector DB yet)
+2. Simple chunking and indexing
+    - Chunk Markdown by headings
+    - Basic embedding generation
+    - Index into Azure AI Search (single index)
 
 3. Single agent (Architect)
    - Basic LLM integration
@@ -4529,11 +4724,11 @@ class QAAgent(BaseAgent):
    - Key findings
 
 **Tech Stack (MVP)**:
-- PyMuPDF for parsing
-- Sentence-transformers for embeddings
-- Hugging Face Inference API
-- Simple Python scripts
-- Markdown output
+ - Azure Blob Storage
+ - Azure AI Document Intelligence (prebuilt-layout)
+ - Azure AI Search (vector + semantic)
+ - Sentence-transformers (or hosted embeddings) for vectorization
+ - LangGraph orchestration
 
 **Success Criteria**:
 - Process one RHP successfully
@@ -4545,10 +4740,10 @@ class QAAgent(BaseAgent):
 **Goal**: Multi-agent system with vector search
 
 **Deliverables**:
-1. Vector database integration
-   - Set up Qdrant
-   - Implement semantic search
-   - Add metadata filtering
+1. Retrieval and enrichment hardening
+    - Add OData filter conventions for agents (section-scoped retrieval)
+    - Enable Semantic Ranking (L3) for high-precision queries
+    - Add AI Search skillsets (NER, key phrases, custom fields)
 
 2. Multi-agent system
    - Implement 5 core agents
@@ -4566,10 +4761,10 @@ class QAAgent(BaseAgent):
    - Page references
 
 **Tech Stack (Phase 2)**:
-- Qdrant vector DB
-- LangGraph for orchestration
-- Multiple LLM models
-- SQLite for structured data
+ - Azure AI Search (vector + semantic + skillsets)
+ - LangGraph for orchestration
+ - Multiple LLM models
+ - Azure Blob Storage (raw + outputs)
 
 **Success Criteria**:
 - All 5 agents working
@@ -4646,18 +4841,23 @@ class QAAgent(BaseAgent):
 ```python
 # tests/test_pdf_processor.py
 def test_pdf_extraction():
-    """Test PDF text extraction"""
-    processor = PDFProcessor("test_data/sample.pdf")
-    pages = processor.extract_with_pymupdf()
-    assert len(pages) > 0
-    assert all(page.text for page in pages)
+    """Test Document Intelligence ingestion (mocked)."""
+    # In unit tests, mock DocumentIntelligenceClient + BlobServiceClient
+    ingestor = AzureDocumentIngestor(
+        endpoint="https://example.cognitiveservices.azure.com",
+        storage_account_url="https://example.blob.core.windows.net",
+        container_input="input",
+        container_raw="raw",
+    )
+    # Mock begin_analyze_document().result() to return content (Markdown) + tables
+    assert ingestor is not None
 
 # tests/test_table_extractor.py
 def test_table_extraction():
-    """Test table extraction"""
-    extractor = TableExtractor()
-    tables = extractor.extract_tables("test_data/sample.pdf", (10, 20))
-    assert len(tables) > 0
+    """Test table normalization from Document Intelligence output."""
+    extractor = DocumentIntelligenceTableExtractor()
+    tables = extractor.normalize(tables_json={"tables": [{"rowCount": 2, "columnCount": 2, "cells": []}]})
+    assert len(tables) == 1
 
 # tests/test_financial_parser.py
 def test_ratio_calculation():
@@ -5168,18 +5368,36 @@ models:
   local_model: "llama3.2:8b-instruct-fp16"
   embedding_model: "nomic-ai/nomic-embed-text-v1.5"
 
+# Azure resources
+azure:
+    tenant_id: ${AZURE_TENANT_ID}            # optional when using Managed Identity
+    client_id: ${AZURE_CLIENT_ID}            # optional when using Managed Identity
+    client_secret: ${AZURE_CLIENT_SECRET}    # optional when using Managed Identity
+
+storage:
+    account_url: ${AZURE_STORAGE_ACCOUNT_URL}
+    containers:
+        input: "input"
+        raw: "raw"
+        derived: "derived"
+        outputs: "outputs"
+
+document_intelligence:
+    endpoint: ${AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT}
+    model_id: "prebuilt-layout"
+    output_format: "markdown"
+
+search:
+    endpoint: ${AZURE_SEARCH_ENDPOINT}
+    index_name: "rhp-chunks"
+    semantic_configuration: "rhp-semantic"
+    embedding_dimensions: 1024
+
 # API configuration
 huggingface:
   token: ${HF_TOKEN}
   timeout: 300
   max_retries: 3
-
-# Vector database
-vector_db:
-  type: "qdrant"
-  path: "./qdrant_storage"
-  collection_name: "rhp_chunks"
-  embedding_dim: 1024
 
 # Processing configuration
 processing:
